@@ -50,16 +50,93 @@ jobs:
           git config user.email noreply@openai.com
           export GIT_AUTHOR_NAME=Codex GIT_AUTHOR_EMAIL=noreply@openai.com
           export GIT_COMMITTER_NAME=Codex GIT_COMMITTER_EMAIL=noreply@openai.com
-          # Conflicts stop here; neither side is silently discarded.
+          # Conflicts stop immediately unless they are strictly limited to
+          # Packaging/DEBIAN/control, where we take upstream's control file and
+          # strip only wiki.qaq.irisin and wiki.qaq.fila from hard dependencies.
+          set +e
           git merge --no-ff --no-commit "$upstream"
+          merge_status=$?
+          set -e
+          if (( merge_status != 0 )); then
+            unmerged="$(git diff --name-only --diff-filter=U)"
+            if [[ "$unmerged" != "Packaging/DEBIAN/control" ]]; then
+              echo "error: merge failed with conflicts outside Packaging/DEBIAN/control:" >&2
+              printf '%s\n' "$unmerged" >&2
+              exit 1
+            fi
+            git cat-file -e "$upstream:Packaging/DEBIAN/control"
+            git checkout "$upstream" -- Packaging/DEBIAN/control
+            python3 - <<'PY'
+          import pathlib, re
+
+          OPTIONAL_PACKAGES = {'wiki.qaq.irisin', 'wiki.qaq.fila'}
+          path = pathlib.Path('Packaging/DEBIAN/control')
+          raw = path.read_text(encoding='utf-8')
+          newline = '\r\n' if '\r\n' in raw else '\n'
+          lines = raw.splitlines()
+
+          def strip_optional_deps(value: str) -> str:
+              kept_items = []
+              for item in value.split(','):
+                  kept_alts = []
+                  for alt in item.split('|'):
+                      token = alt.strip()
+                      if not token:
+                          continue
+                      pkg = re.match(r'^([a-z0-9][a-z0-9+.-]*)', token, re.I)
+                      if pkg and pkg.group(1).lower() in OPTIONAL_PACKAGES:
+                          continue
+                      kept_alts.append(token)
+                  if kept_alts:
+                      kept_items.append(' | '.join(kept_alts))
+              return ', '.join(kept_items)
+
+          out_lines = []
+          i = 0
+          while i < len(lines):
+              line = lines[i]
+              m = re.match(r'^([^:\s][^:]*):([^\S\r\n]*)(.*)$', line)
+              if m and m.group(1).lower() in ('depends', 'pre-depends'):
+                  field = m.group(1)
+                  parts = [m.group(3)]
+                  i += 1
+                  while i < len(lines) and lines[i].startswith((' ', '\t')):
+                      parts.append(lines[i].strip())
+                      i += 1
+                  cleaned = strip_optional_deps(' '.join(p for p in parts if p))
+                  if cleaned:
+                      out_lines.append(f'{field}: {cleaned}')
+                  elif field.lower() == 'depends':
+                      raise SystemExit('error: Depends became empty after removing Irisin/Fila')
+              else:
+                  out_lines.append(line)
+                  i += 1
+
+          path.write_text(newline.join(out_lines) + (newline if raw.endswith(('\n', '\r\n')) else ''), encoding='utf-8')
+          PY
+            git add Packaging/DEBIAN/control
+            remaining="$(git diff --name-only --diff-filter=U)"
+            if [[ -n "$remaining" ]]; then
+              echo "error: unresolved merge conflicts remain:" >&2
+              printf '%s\n' "$remaining" >&2
+              exit 1
+            fi
+          fi
           python3 - <<'PY'
           import pathlib, re
-          text = pathlib.Path('Packaging/DEBIAN/control').read_text()
-          text = re.sub(r'\n[ \t]+', ' ', text)
-          for name, value in re.findall(r'^([^:\n]+):[^\S\n]*(.*)$', text, re.M):
-              if name.lower() in ('depends', 'pre-depends'):
-                  if re.search(r'(?<![a-z0-9+.-])wiki\.qaq\.(?:irisin|fila)(?![a-z0-9+.-])', value):
-                      raise SystemExit('error: upstream restored an Irisin/Fila hard dependency; nothing pushed')
+          text = pathlib.Path('Packaging/DEBIAN/control').read_text(encoding='utf-8')
+          unfolded = re.sub(r'\r?\n[ \t]+', ' ', text)
+          fields = {name.lower(): value for name, value in re.findall(r'^([^:\n]+):[^\S\n]*(.*)$', unfolded, re.M)}
+          if fields.get('package', '').strip() != 'wiki.qaq.apelin':
+              raise SystemExit('error: Packaging/DEBIAN/control Package field is unexpected; nothing pushed')
+          depends = fields.get('depends', '')
+          for req in ('firmware', 'uikittools', 'launchctl'):
+              if not re.search(rf'(?<![a-z0-9+.-]){re.escape(req)}(?![a-z0-9+.-])', depends):
+                  raise SystemExit(f'error: Packaging/DEBIAN/control is missing required dependency {req}; nothing pushed')
+          for name in ('depends', 'pre-depends'):
+              value = fields.get(name, '')
+              if re.search(r'(?<![a-z0-9+.-])wiki\.qaq\.(?:irisin|fila)(?![a-z0-9+.-])', value):
+                  raise SystemExit('error: upstream restored an Irisin/Fila hard dependency; nothing pushed')
           PY
           if git rev-parse -q --verify MERGE_HEAD >/dev/null; then
             git commit -m "同步上游最新源码并保留可选依赖"

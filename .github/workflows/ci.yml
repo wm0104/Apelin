@@ -181,7 +181,7 @@ jobs:
     permissions:
       contents: write
       actions: read
-    uses: ./.github/workflows/release.yml
+    uses: ./.github/workflows/publish-deb.yml
     with:
       run_id: ${{ format('{0}', github.run_id) }}
       source_sha: ${{ needs.sync.outputs.sha }}
