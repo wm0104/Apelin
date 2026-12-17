@@ -148,7 +148,16 @@ jobs:
             echo "error: optional branch changed during sync; nothing pushed" >&2
             exit 1
           fi
-          git -c credential.helper= -c 'credential.helper=!gh auth git-credential' push "$remote" "HEAD:$branch"
+          if [[ "$head" != "$base" ]]; then
+            if ! git -c credential.helper= -c 'credential.helper=!gh auth git-credential' push "$remote" "HEAD:$branch"; then
+              wf_changes="$(git diff --name-only "$base" "$head" -- .github/workflows/)"
+              if [[ -n "$wf_changes" ]]; then
+                echo "error: upstream modified workflow file(s) below; GitHub forbids GITHUB_TOKEN from pushing .github/workflows/ updates. Merge upstream locally once and push:" >&2
+                printf '%s\n' "$wf_changes" >&2
+              fi
+              exit 1
+            fi
+          fi
           printf 'sha=%s\n' "$head" >> "$GITHUB_OUTPUT"
           printf 'Optional base: %s\nUpstream main: %s\nBuild HEAD: %s\n' "$base" "$upstream" "$head"
           printf '### Synchronized source\n\nBase: `%s`\n\nUpstream: `%s`\n\nBuild HEAD: `%s`\n' "$base" "$upstream" "$head" >> "$GITHUB_STEP_SUMMARY"
