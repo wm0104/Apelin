@@ -65,16 +65,20 @@ jobs:
           run = api(f'{prefix}/actions/runs/{run_id}')
           if not (run['path'] == '.github/workflows/ci.yml' and run['event'] == 'workflow_dispatch' and run['head_branch'] == 'build/apelin-fila-optional' and run['run_attempt'] == int(attempt)):
               raise SystemExit('error: source must be the requested attempt of this branch CI')
-          # In the automatic call, the four prerequisite jobs passed but CI
+          # In the automatic call, the prerequisite jobs passed but CI
           # itself is still running this publish job. A separate run must be green.
           if run_id != os.environ['GITHUB_RUN_ID'] and not (run['status'] == 'completed' and run['conclusion'] == 'success'):
               raise SystemExit('error: the source CI run did not succeed')
           jobs = api(f'{prefix}/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100')['jobs']
           required = {
               'sync / sync': ['Merge upstream and preserve optional dependencies'],
-              'Host tests': ['Run host tests'],
-              'Old iOS runtime': ['Run the checks'],
-              'Build and verify Debian packages': ['Build, package and verify the roothide IDE', 'Verify the single arm64e DEB', 'Upload Debian package'],
+              'Build and verify Debian packages': [
+                  'Run the checks',
+                  'Run host tests',
+                  'Build, package and verify the roothide IDE',
+                  'Verify the single arm64e DEB',
+                  'Upload Debian package',
+              ],
           }
           chosen = {}
           for name, steps in required.items():

@@ -28,77 +28,15 @@ jobs:
       contents: write
     uses: ./.github/workflows/sync-upstream.yml
 
-  # Seconds, where the build takes minutes, so a broken host test says so
-  # long before the packages would.
-  test:
-    needs: sync
-    name: Host tests
-    runs-on: xcode-27
-    timeout-minutes: 60
-
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ needs.sync.outputs.sha }}
-          persist-credentials: false
-
-      - name: Select Xcode 27.1
-        run: |
-          sudo xcode-select -s /Applications/Xcode_27.1.app/Contents/Developer
-          xcodebuild -version
-          echo "iPhoneOS SDK $(xcrun --sdk iphoneos --show-sdk-version)"
-
-      - name: Run host tests
-        run: make harness SWIFTPM_SCRATCH="$RUNNER_TEMP/apelin-spm"
-
-  # The vphones run iOS 26 and 27, where `Data` through an @objc thunk costs
-  # nothing; on an older Foundation unpacking a toolchain ran out of memory.
-  # The runtime is kept between runs: its first download is 5.4 GB.
-  old-runtime:
-    needs: sync
-    name: Old iOS runtime
-    runs-on: xcode-27
-    timeout-minutes: 45
-
-    steps:
-      - name: Check out repository
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ needs.sync.outputs.sha }}
-          persist-credentials: false
-
-      - name: Select Xcode 27.1
-        run: |
-          sudo xcode-select -s /Applications/Xcode_27.1.app/Contents/Developer
-          xcodebuild -version
-
-      - name: Restore the runtime
-        id: runtime
-        uses: actions/cache/restore@v4
-        with:
-          path: ~/Library/Caches/apelin-old-runtime
-          key: apelin-old-runtime-ios15.5-${{ hashFiles('Scripts/old-runtime/runtime-root.py') }}
-
-      - name: Run the checks
-        run: make old-runtime
-
-      # Kept whatever the checks said: a failing commit's retry should not
-      # download 5.4 GB again.
-      - name: Keep the runtime
-        if: always() && steps.runtime.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: ~/Library/Caches/apelin-old-runtime
-          key: ${{ steps.runtime.outputs.cache-primary-key }}
-
+  # Run all macOS checks and packaging on one xcode-27 runner so a run only
+  # needs to acquire a single hosted Mac while keeping every verification step.
   build:
-    needs: [sync, test, old-runtime]
+    needs: sync
     outputs:
       attempt: ${{ steps.package.outputs.attempt }}
     name: Build and verify Debian packages
     runs-on: xcode-27
-    timeout-minutes: 90
+    timeout-minutes: 150
 
     steps:
       - name: Configure build paths
@@ -119,6 +57,48 @@ jobs:
           xcodebuild -version
           echo "iPhoneOS SDK $(xcrun --sdk iphoneos --show-sdk-version)"
 
+      # The vphones run iOS 26 and 27, where `Data` through an @objc thunk costs
+      # nothing; on an older Foundation unpacking a toolchain ran out of memory.
+      # The runtime is kept between runs: its first download is 5.4 GB.
+      - name: Restore the runtime
+        id: runtime
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/Library/Caches/apelin-old-runtime
+          key: apelin-old-runtime-ios15.5-${{ hashFiles('Scripts/old-runtime/runtime-root.py') }}
+
+      - name: Run the checks
+        run: make old-runtime
+
+      # Kept whatever the checks said: a failing commit's retry should not
+      # download 5.4 GB again.
+      - name: Keep the runtime
+        if: always() && steps.runtime.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/Library/Caches/apelin-old-runtime
+          key: ${{ steps.runtime.outputs.cache-primary-key }}
+
+      - name: Clean up local old runtime cache
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf -- "$HOME/Library/Caches/apelin-old-runtime"
+
+      - name: Run host tests
+        run: make harness SWIFTPM_SCRATCH="$RUNNER_TEMP/apelin-spm"
+
+      - name: Clean up host test scratch and verify clean tree
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf -- "${RUNNER_TEMP:?}/apelin-spm"*
+          if [[ -n "$(git status --porcelain)" ]]; then
+            echo "error: working tree modified by test steps:" >&2
+            git status --short >&2
+            exit 1
+          fi
+
       - name: Install packaging dependencies
         shell: bash
         run: |
@@ -131,7 +111,7 @@ jobs:
             brew install "${formulae[@]}"
           fi
 
-      # The original host and old-runtime jobs passed for this exact commit.
+      # The host and old-runtime checks passed above for this exact commit.
       # Use upstream's existing single-flavour target, not deb-all.
       - name: Build, package and verify the roothide IDE
         run: make deb FLAVOR=roothide CONFIGURATION=Release SKIP_HARNESS=1 DERIVED_DATA="$DERIVED_DATA" BUILD_NUMBER="$GITHUB_RUN_NUMBER"
@@ -177,7 +157,7 @@ jobs:
           retention-days: 30
 
   publish:
-    needs: [sync, test, old-runtime, build]
+    needs: [sync, build]
     permissions:
       contents: write
       actions: read
