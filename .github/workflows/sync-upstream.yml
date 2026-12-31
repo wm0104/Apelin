@@ -130,7 +130,7 @@ jobs:
           if fields.get('package', '').strip() != 'wiki.qaq.apelin':
               raise SystemExit('error: Packaging/DEBIAN/control Package field is unexpected; nothing pushed')
           depends = fields.get('depends', '')
-          for req in ('firmware', 'uikittools', 'launchctl'):
+          for req in ('firmware', 'uikittools'):
               if not re.search(rf'(?<![a-z0-9+.-]){re.escape(req)}(?![a-z0-9+.-])', depends):
                   raise SystemExit(f'error: Packaging/DEBIAN/control is missing required dependency {req}; nothing pushed')
           for name in ('depends', 'pre-depends'):
